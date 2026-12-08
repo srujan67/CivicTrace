@@ -1,0 +1,15 @@
+import { useEffect, useState } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { ArrowLeft, MapPin, Clock, User } from 'lucide-react';
+import ReportMap from '../components/ReportMap';
+import { api } from '../services/api';
+export default function ReportDetails(){
+ const {id}=useParams(); const [report,setReport]=useState(null); const [loading,setLoading]=useState(true); const [error,setError]=useState('');
+ useEffect(()=>{api.report(id).then(d=>setReport(d.report)).catch(e=>setError(e.message)).finally(()=>setLoading(false))},[id]);
+ if(loading)return <div className="p-8 text-slate-500">Loading report…</div>; if(error)return <div className="p-8 text-red-700">{error}</div>;
+ return <div className="mx-auto max-w-[1100px] p-4 md:p-6"><Link to="/reports" className="mb-4 flex items-center gap-2 text-sm font-semibold text-slate-600"><ArrowLeft size={16}/>All reports</Link><div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+  <article className="overflow-hidden rounded-xl border border-slate-200 bg-[#fffaf2]"><div className="grid aspect-[16/8] grid-cols-2 gap-1 bg-slate-200">{report.media.length?report.media.map(m=><img key={m.id} src={m.image_url} alt="" className="h-full w-full object-cover"/>) : <div className="col-span-2 grid place-items-center">No photographs</div>}</div>
+  <div className="p-5 md:p-7"><div className="flex flex-wrap gap-2">{report.is_demo&&<span className="rounded bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-800">DEMO SAMPLE</span>}<span className="rounded bg-[#edf1f4] px-2 py-1 text-[10px] font-bold text-slate-600">{report.category}</span></div><h1 className="mt-3 text-3xl font-bold">{report.title}</h1><p className="mt-4 leading-7 text-slate-700">{report.description}</p><dl className="mt-6 grid gap-3 border-t border-slate-200 pt-5 text-sm sm:grid-cols-3"><div><dt className="text-slate-400">Report ID</dt><dd className="mt-1 font-semibold">#{report.id}</dd></div><div><dt className="text-slate-400">Reported</dt><dd className="mt-1 font-semibold">{new Date(report.created_at).toLocaleString()}</dd></div><div><dt className="text-slate-400">Reporter</dt><dd className="mt-1 font-semibold">{report.reporter_name}</dd></div></dl></div></article>
+  <aside className="space-y-4"><section className="overflow-hidden rounded-xl border border-slate-200 bg-white"><div className="h-56"><ReportMap reports={[report]} zoom={15}/></div><div className="flex items-center gap-2 p-3 text-xs text-slate-600"><MapPin size={15}/>{report.latitude}, {report.longitude}</div></section><section className="rounded-xl border border-slate-200 bg-white p-4"><h2 className="mb-4 font-bold">Issue history</h2><div className="space-y-4">{report.events.map(e=><div key={e.id} className="flex gap-3"><span className="mt-1 h-3 w-3 rounded-full border-2 border-white bg-red-500 shadow"/><div><p className="text-sm font-semibold">{e.event_type==='reported'?'Report submitted':e.event_type.replaceAll('_',' ')}</p><p className="mt-1 text-xs text-slate-500"><Clock size={11} className="mr-1 inline"/>{new Date(e.created_at).toLocaleString()}</p></div></div>)}</div></section></aside>
+ </div></div>
+}
