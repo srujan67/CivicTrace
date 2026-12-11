@@ -1,23 +1,426 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LocateFixed, Upload, Check } from 'lucide-react';
+import { LocateFixed, Upload, Check, X } from 'lucide-react';
 import ReportMap from '../components/ReportMap';
 import { api } from '../services/api';
-const categories=['Pothole','Streetlight','Garbage','Water','Footpath','Other'];
+import { REPORT_CATEGORIES, formatCoordinates } from '../utils/reports';
 
-export default function SubmitReport(){
- const navigate=useNavigate();
- const [step,setStep]=useState(1); const [form,setForm]=useState({latitude:null,longitude:null,category:'',title:'',description:''}); const [files,setFiles]=useState([]); const [error,setError]=useState(''); const [locError,setLocError]=useState(''); const [loading,setLoading]=useState(false);
- const geolocate=()=>{setLocError('');if(!navigator.geolocation){setLocError('Geolocation is unavailable. Select a point on the map.');return}navigator.geolocation.getCurrentPosition(p=>setForm({...form,latitude:p.coords.latitude,longitude:p.coords.longitude}),()=>setLocError('Location permission was denied. Select a point manually.'),{enableHighAccuracy:true,timeout:10000})};
- const submit=async()=>{setLoading(true);setError('');try{const fd=new FormData();Object.entries(form).forEach(([k,v])=>fd.append(k,v));files.forEach(f=>fd.append('photos',f));const {report}=await api.createReport(fd);navigate(`/reports/${report.id}`)}catch(e){setError(e.message)}finally{setLoading(false)}};
- return <div className="mx-auto max-w-[1100px] p-4 md:p-6"><div className="mb-5"><p className="text-xs font-bold uppercase tracking-[.18em] text-[#b86f20]">New report</p><h1 className="text-2xl font-bold">Report a civic issue</h1></div>
- <div className="mb-5 flex gap-2">{[1,2,3,4].map(n=><div key={n} className={`h-1.5 flex-1 rounded-full ${step>=n?'bg-[#e79f43]':'bg-slate-200'}`}/>)}</div>
- {error&&<div className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
- {step===1&&<section className="overflow-hidden rounded-xl border border-slate-200 bg-white"><div className="h-[380px]"><ReportMap picker={true} center={form.latitude?[form.latitude,form.longitude]:[12.9716,77.5946]} zoom={form.latitude?15:12} onPick={(lat,lng)=>setForm({...form,latitude:lat,longitude:lng})}/></div><div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center"><button onClick={geolocate} className="flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold"><LocateFixed size={17}/>Use my location</button><div className="text-sm text-slate-600">{form.latitude?`Selected: ${form.latitude.toFixed(6)}, ${form.longitude.toFixed(6)}`:'Tap the map to select a point'}</div></div>{locError&&<p className="px-4 pb-4 text-sm text-red-700">{locError}</p>}<div className="flex justify-end border-t p-4"><button disabled={!form.latitude} onClick={()=>setStep(2)} className="rounded-lg bg-[#101827] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40">Continue</button></div></section>}
- {step===2&&<section className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-bold">Photographs</h2><p className="mt-1 text-sm text-slate-500">Add 1–5 JPEG, PNG, or WebP images. Maximum 8 MB each.</p><label className="mt-4 grid cursor-pointer place-items-center rounded-xl border-2 border-dashed border-slate-300 p-8 text-slate-500"><Upload size={24}/><span className="mt-2 text-sm">Choose photographs</span><input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={e=>setFiles(Array.from(e.target.files).slice(0,5))}/></label>{files.length>0&&<div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-5">{files.map((f,i)=><img key={i} src={URL.createObjectURL(f)} alt="" className="h-24 w-full rounded-lg object-cover"/>)}</div>}<Buttons step={step} setStep={setStep} disabled={!files.length}/></section>}
- {step===3&&<section className="rounded-xl border border-slate-200 bg-[#fffaf2] p-5"><h2 className="font-bold">Issue details</h2><div className="mt-4 grid gap-4 sm:grid-cols-2"><label className="text-sm font-semibold">Category<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})} className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3"><option value="">Select category</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label><label className="text-sm font-semibold">Short title<input value={form.title} onChange={e=>setForm({...form,title:e.target.value})} maxLength={120} className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3"/></label><label className="text-sm font-semibold sm:col-span-2">Description<textarea value={form.description} onChange={e=>setForm({...form,description:e.target.value})} rows={5} maxLength={2000} className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3"/></label></div><Buttons step={step} setStep={setStep} disabled={!form.category||form.title.trim().length<5||form.description.trim().length<10}/></section>}
- {step===4&&<section className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-bold">Review and submit</h2><dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2"><Detail label="Category" value={form.category}/><Detail label="Location" value={`${form.latitude.toFixed(5)}, ${form.longitude.toFixed(5)}`}/><Detail label="Title" value={form.title}/><Detail label="Photos" value={`${files.length} photograph(s)`}/><Detail label="Description" value={form.description}/></dl><div className="mt-5 flex justify-between border-t pt-4"><button onClick={()=>setStep(3)} className="text-sm font-semibold text-slate-600">Back</button><button onClick={submit} disabled={loading} className="flex items-center gap-2 rounded-lg bg-[#e79f43] px-5 py-3 text-sm font-bold text-[#101827] disabled:opacity-60"><Check size={17}/>{loading?'Submitting…':'Submit report'}</button></div></section>}
- </div>
+const DEFAULT_CENTER = [12.952, 77.59];
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+
+export default function SubmitReport() {
+  const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+  const [form, setForm] = useState({
+    latitude: null,
+    longitude: null,
+    category: '',
+    title: '',
+    description: '',
+  });
+  const [files, setFiles] = useState([]);
+  const [fileError, setFileError] = useState('');
+  const [error, setError] = useState('');
+  const [locError, setLocError] = useState('');
+  const [locating, setLocating] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const previews = useMemo(
+    () => files.map(file => ({ file, url: URL.createObjectURL(file) })),
+    [files]
+  );
+
+  useEffect(() => {
+    return () => {
+      previews.forEach(p => URL.revokeObjectURL(p.url));
+    };
+  }, [previews]);
+
+  const geolocate = () => {
+    setLocError('');
+    if (!navigator.geolocation) {
+      setLocError('Geolocation is unavailable. Tap the map to select a point.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        setForm(prev => ({
+          ...prev,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        }));
+        setLocating(false);
+      },
+      () => {
+        setLocError('Location permission was denied. Tap the map to select a point.');
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleFileChange = e => {
+    setFileError('');
+    const incoming = Array.from(e.target.files || []);
+    e.target.value = '';
+
+    const valid = [];
+    for (const file of incoming) {
+      if (!ALLOWED_MIME.includes(file.type)) {
+        setFileError('Only JPEG, PNG, and WebP photographs are supported.');
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        setFileError('Each photograph must be 8 MB or smaller.');
+        continue;
+      }
+      valid.push(file);
+    }
+
+    setFiles(prev => {
+      const combined = [...prev, ...valid];
+      if (combined.length > 5) {
+        setFileError('Maximum 5 photographs per report.');
+      }
+      return combined.slice(0, 5);
+    });
+  };
+
+  const removeFile = index => {
+    setFileError('');
+    setFiles(prev => prev.filter((_, idx) => idx !== index));
+  };
+
+  const submit = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      Object.entries(form).forEach(([k, v]) => fd.append(k, v));
+      files.forEach(f => fd.append('photos', f));
+      const { report } = await api.createReport(fd);
+      navigate(`/reports/${report.id}`);
+    } catch (e) {
+      setError(e.message || 'Unable to submit report. Please review your details.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pickedLocation =
+    form.latitude !== null && form.longitude !== null
+      ? [form.latitude, form.longitude]
+      : null;
+
+  const titleLen = form.title.trim().length;
+  const descLen = form.description.trim().length;
+  const detailsValid = Boolean(form.category) && titleLen >= 5 && descLen >= 10;
+
+  return (
+    <div className="mx-auto max-w-[920px] p-4 md:p-6">
+      <div className="mb-5">
+        <h1 className="text-xl font-semibold tracking-tight text-slate-100 sm:text-2xl">
+          Report a civic issue
+        </h1>
+        <p className="mt-1 text-sm text-slate-400">
+          Pin the location, attach photos, and describe what you observed.
+        </p>
+      </div>
+
+      {/* Step progress */}
+      <div className="mb-5 grid grid-cols-4 gap-2">
+        {['Location', 'Photos', 'Details', 'Review'].map((label, index) => {
+          const n = index + 1;
+          const active = step >= n;
+          return (
+            <div key={label} className="space-y-1.5">
+              <div
+                className={`h-1.5 rounded-full transition ${
+                  active ? 'bg-[#e79f43]' : 'bg-white/10'
+                }`}
+              />
+              <span
+                className={`block truncate text-[11px] font-medium ${
+                  step === n ? 'text-slate-100' : 'text-slate-500'
+                }`}
+              >
+                {n}. {label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"
+        >
+          {error}
+        </div>
+      )}
+
+      {step === 1 && (
+        <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#161c26]">
+          <div className="h-[300px] sm:h-[380px]">
+            <ReportMap
+              picker={true}
+              pickedLocation={pickedLocation}
+              center={pickedLocation || DEFAULT_CENTER}
+              zoom={pickedLocation ? 15 : 13}
+              controlsClassName="right-3 top-3"
+              onPick={(lat, lng) => {
+                setLocError('');
+                setForm(prev => ({ ...prev, latitude: lat, longitude: lng }));
+              }}
+            />
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-white/[0.06] p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+              <button
+                type="button"
+                onClick={geolocate}
+                disabled={locating}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#0d1117] px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-60 sm:min-h-0"
+              >
+                <LocateFixed
+                  size={16}
+                  className={locating ? 'animate-pulse text-[#e79f43]' : 'text-[#e79f43]'}
+                />
+                {locating ? 'Locating…' : 'Use my location'}
+              </button>
+              <span className="text-xs text-slate-400 sm:text-sm">
+                {pickedLocation
+                  ? `Pinned: ${formatCoordinates(form.latitude, form.longitude, 6)}`
+                  : 'Tap anywhere on the map to pin the location'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={form.latitude === null}
+              onClick={() => setStep(2)}
+              className="min-h-11 w-full rounded-xl bg-[#e79f43] px-5 py-2.5 text-sm font-semibold text-[#0d1117] transition hover:bg-[#f0ae59] disabled:opacity-40 sm:min-h-0 sm:w-auto"
+            >
+              Continue
+            </button>
+          </div>
+
+          {locError && <p className="px-4 pb-4 text-sm text-red-300">{locError}</p>}
+        </section>
+      )}
+
+      {step === 2 && (
+        <section className="rounded-2xl border border-white/[0.08] bg-[#161c26] p-4 sm:p-5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-100">Photographs</h2>
+            <span className="text-xs text-slate-400">{files.length}/5 selected</span>
+          </div>
+          <p className="mt-1 text-sm text-slate-400">
+            Add 1–5 JPEG, PNG, or WebP images (maximum 8 MB each).
+          </p>
+
+          <label className="mt-4 grid cursor-pointer place-items-center rounded-2xl border border-dashed border-white/20 bg-[#0d1117]/60 p-7 text-center text-slate-400 transition hover:border-[#e79f43]/60 hover:text-slate-200">
+            <Upload size={24} className="text-[#e79f43]" />
+            <span className="mt-2 text-sm font-medium">Choose photographs</span>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              className="hidden"
+              onChange={handleFileChange}
+            />
+          </label>
+
+          {fileError && (
+            <p className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300">
+              {fileError}
+            </p>
+          )}
+
+          {previews.length > 0 && (
+            <div className="mt-4 grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+              {previews.map((item, idx) => (
+                <div key={item.url} className="relative">
+                  <img
+                    src={item.url}
+                    alt={`Selected photograph ${idx + 1}`}
+                    className="h-24 w-full rounded-xl object-cover ring-1 ring-white/10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeFile(idx)}
+                    aria-label={`Remove photograph ${idx + 1}`}
+                    className="absolute right-1.5 top-1.5 grid h-7 w-7 place-items-center rounded-full bg-[#0d1117]/85 text-slate-200 hover:bg-red-500"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <StepButtons step={step} setStep={setStep} disabled={!files.length} />
+        </section>
+      )}
+
+      {step === 3 && (
+        <section className="rounded-2xl border border-white/[0.08] bg-[#161c26] p-4 sm:p-5">
+          <h2 className="text-base font-semibold text-slate-100">Issue details</h2>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-medium text-slate-300">
+              Category
+              <select
+                value={form.category}
+                onChange={e => setForm({ ...form, category: e.target.value })}
+                className="mt-1.5 h-11 w-full rounded-xl border border-white/10 bg-[#0d1117] px-3 text-sm text-slate-100 outline-none focus:border-[#e79f43]"
+              >
+                <option value="">Select category</option>
+                {REPORT_CATEGORIES.map(c => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-sm font-medium text-slate-300">
+              <span className="flex items-center justify-between">
+                <span>Short title</span>
+                <span className="text-xs font-normal text-slate-500">
+                  {titleLen}/120
+                </span>
+              </span>
+              <input
+                value={form.title}
+                onChange={e => setForm({ ...form, title: e.target.value })}
+                maxLength={120}
+                placeholder="e.g., Collapsed drain cover near bus stop"
+                className="mt-1.5 h-11 w-full rounded-xl border border-white/10 bg-[#0d1117] px-3 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-[#e79f43]"
+              />
+              {titleLen > 0 && titleLen < 5 && (
+                <span className="mt-1 block text-xs text-amber-300">
+                  Enter at least 5 characters.
+                </span>
+              )}
+            </label>
+
+            <label className="text-sm font-medium text-slate-300 sm:col-span-2">
+              <span className="flex items-center justify-between">
+                <span>Description</span>
+                <span className="text-xs font-normal text-slate-500">
+                  {descLen}/2000
+                </span>
+              </span>
+              <textarea
+                value={form.description}
+                onChange={e => setForm({ ...form, description: e.target.value })}
+                rows={4}
+                maxLength={2000}
+                placeholder="Describe what is happening, nearby landmarks, or safety risks…"
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#0d1117] px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-[#e79f43]"
+              />
+              {descLen > 0 && descLen < 10 && (
+                <span className="mt-1 block text-xs text-amber-300">
+                  Enter at least 10 characters.
+                </span>
+              )}
+            </label>
+          </div>
+
+          <StepButtons step={step} setStep={setStep} disabled={!detailsValid} />
+        </section>
+      )}
+
+      {step === 4 && (
+        <section className="rounded-2xl border border-white/[0.08] bg-[#161c26] p-4 sm:p-5">
+          <h2 className="text-base font-semibold text-slate-100">Review and submit</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Confirm the location, photos, and details before publishing to CivicTrace.
+          </p>
+
+          {previews.length > 0 && (
+            <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-5">
+              {previews.map((item, idx) => (
+                <img
+                  key={item.url}
+                  src={item.url}
+                  alt={`Review photograph ${idx + 1}`}
+                  className="h-16 w-full rounded-lg object-cover ring-1 ring-white/10"
+                />
+              ))}
+            </div>
+          )}
+
+          <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+            <Detail label="Category" value={form.category} />
+            <Detail
+              label="Location"
+              value={formatCoordinates(form.latitude, form.longitude, 5)}
+            />
+            <Detail label="Title" value={form.title} className="sm:col-span-2" />
+            <Detail
+              label="Description"
+              value={form.description}
+              className="sm:col-span-2"
+            />
+          </dl>
+
+          <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => setStep(3)}
+              className="min-h-11 px-2 text-sm font-medium text-slate-400 hover:text-white disabled:opacity-50 sm:min-h-0"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={submit}
+              disabled={loading}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#e79f43] px-5 py-2.5 text-sm font-semibold text-[#0d1117] transition hover:bg-[#f0ae59] disabled:opacity-60 sm:min-h-0"
+            >
+              <Check size={16} />
+              {loading ? 'Submitting…' : 'Submit report'}
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
 }
-function Buttons({step,setStep,disabled}){return <div className="mt-5 flex justify-between border-t pt-4"><button onClick={()=>setStep(step-1)} className="text-sm font-semibold text-slate-600">Back</button><button disabled={disabled} onClick={()=>setStep(step+1)} className="rounded-lg bg-[#101827] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40">Continue</button></div>}
-function Detail({label,value}){return <div className="rounded-lg bg-slate-50 p-3"><dt className="text-xs font-bold uppercase text-slate-400">{label}</dt><dd className="mt-1 text-slate-700">{value}</dd></div>}
+
+function StepButtons({ step, setStep, disabled }) {
+  return (
+    <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
+      <button
+        type="button"
+        onClick={() => setStep(step - 1)}
+        className="min-h-11 px-2 text-sm font-medium text-slate-400 hover:text-white sm:min-h-0"
+      >
+        Back
+      </button>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setStep(step + 1)}
+        className="min-h-11 rounded-xl bg-[#e79f43] px-5 py-2.5 text-sm font-semibold text-[#0d1117] transition hover:bg-[#f0ae59] disabled:opacity-40 sm:min-h-0"
+      >
+        Continue
+      </button>
+    </div>
+  );
+}
+
+function Detail({ label, value, className = '' }) {
+  return (
+    <div className={`rounded-xl border border-white/[0.06] bg-[#0f141c] p-3.5 ${className}`}>
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className="mt-1 break-words whitespace-pre-line text-slate-200">{value}</dd>
+    </div>
+  );
+}

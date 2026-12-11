@@ -2,16 +2,109 @@
 @import "leaflet/dist/leaflet.css";
 
 :root {
+  color-scheme: dark;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #172033;
-  background: #edf1f4;
+  color: #f1f5f9;
+  background: #0d1117;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
-* { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; }
-button, input, textarea, select { font: inherit; }
-button, a { -webkit-tap-highlight-color: transparent; }
-.leaflet-container { font-family: inherit; background: #152238; }
-.leaflet-control-attribution { font-size: 10px; }
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100dvh;
+  background: #0d1117;
+  color: #f1f5f9;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Muted dark map appearance using free OpenStreetMap tiles */
+.leaflet-container {
+  font-family: inherit;
+  background: #10151d;
+}
+
+.civic-map-muted .leaflet-tile-pane {
+  filter: grayscale(48%) invert(93%) contrast(90%) hue-rotate(196deg) brightness(88%);
+}
+
+.civic-map-muted .leaflet-control-attribution {
+  background: rgba(13, 17, 23, 0.78) !important;
+  color: #94a3b8 !important;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-top-left-radius: 6px;
+}
+
+@media (max-width: 767px) {
+  .civic-map-explore .leaflet-bottom.leaflet-right {
+    bottom: 82px;
+  }
+}
+
+.civic-map-muted .leaflet-control-attribution a {
+  color: #cbd5e1 !important;
+}
+
+.civic-map-muted .leaflet-popup-content-wrapper,
+.civic-map-muted .leaflet-popup-tip {
+  background: #161c26;
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.civic-map-muted .leaflet-popup-content-wrapper {
+  border-radius: 12px;
+  padding: 0;
+}
+
+.civic-map-muted .leaflet-popup-content {
+  margin: 0;
+}
+
+.civic-map-muted .leaflet-popup-close-button {
+  color: #94a3b8 !important;
+  top: 6px !important;
+  right: 6px !important;
+}
+
+.civic-map-muted .leaflet-popup-close-button:hover {
+  color: #f8fafc !important;
+}
+
+/* Subtle dark scrollbars */
+.dark-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+}
+
+.dark-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.dark-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
