@@ -262,4 +262,133 @@ describe('CivicTrace focused backend tests', () => {
     expect(res.status).toHaveBeenCalledWith(403);
     expect(next).not.toHaveBeenCalled();
   });
+
+  it('configures TLS identically on database pool and migration config when DB_SSL=true and omits it when false or unset', async () => {
+    const { buildDatabaseConfig } = require('../src/config/database.js');
+    const { buildMigrationConfig } = require('../src/utils/migrate.js');
+
+    const baseEnv = {
+      DB_HOST: 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com',
+      DB_PORT: '4000',
+      DB_USER: 'user.root',
+      DB_PASSWORD: 'secret',
+      DB_NAME: 'civictrace'
+    };
+
+    const sslPool = buildDatabaseConfig({ ...baseEnv, DB_SSL: 'true' });
+    const sslMig = buildMigrationConfig({ ...baseEnv, DB_SSL: 'true' });
+    expect(sslPool.ssl).toEqual({ minVersion: 'TLSv1.2' });
+    expect(sslMig.ssl).toEqual({ minVersion: 'TLSv1.2' });
+    expect(sslMig.ssl).toEqual(sslPool.ssl);
+    expect(sslMig.database).toBe('civictrace');
+
+    const localPoolFalse = buildDatabaseConfig({ ...baseEnv, DB_SSL: 'false' });
+    const localMigFalse = buildMigrationConfig({ ...baseEnv, DB_SSL: 'false' });
+    const localPoolUnset = buildDatabaseConfig(baseEnv);
+    const localMigUnset = buildMigrationConfig(baseEnv);
+
+    expect(localPoolFalse.ssl).toBeUndefined();
+    expect(localMigFalse.ssl).toBeUndefined();
+    expect(localPoolUnset.ssl).toBeUndefined();
+    expect(localMigUnset.ssl).toBeUndefined();
+  });
+
+  it('connects directly to DB_NAME, skips applied migrations, executes in sorted order, and closes connection on failure', async () => {
+    const fs = require('fs/promises');
+    const mysql = require('mysql2/promise');
+    const { migrate } = require('../src/utils/migrate.js');
+
+    const executedSql = [];
+    const mockConn = {
+      query: vi.fn(async sql => {
+        executedSql.push(sql);
+        if (sql.includes('SELECT filename FROM schema_migrations')) {
+          return [[{ filename: '001_initial.sql' }]];
+        }
+        if (sql === 'BROKEN SQL;') {
+          throw new Error('migration syntax error');
+        }
+        return [[]];
+      }),
+      execute: vi.fn(async () => [[]]),
+      end: vi.fn(async () => {})
+    };
+
+    const createConnSpy = vi.spyOn(mysql, 'createConnection').mockResolvedValue(mockConn);
+    vi.spyOn(fs, 'readdir').mockResolvedValue(['002_second.sql', '001_initial.sql', 'notes.txt']);
+    vi.spyOn(fs, 'readFile').mockResolvedValue('SELECT 1;');
+
+    await migrate({
+      migrationsDir: '/fake/migrations',
+      config: { host: '127.0.0.1', port: 3306, user: 'u', password: 'p', database: 'civictrace', multipleStatements: true }
+    });
+
+    expect(createConnSpy).toHaveBeenCalledWith(expect.objectContaining({ database: 'civictrace' }));
+    expect(executedSql.some(s => /CREATE DATABASE/i.test(s))).toBe(false);
+    expect(executedSql.some(s => /^USE\s+/i.test(s))).toBe(false);
+    expect(mockConn.execute).toHaveBeenCalledTimes(1);
+    expect(mockConn.execute).toHaveBeenCalledWith(
+      'INSERT INTO schema_migrations (filename) VALUES (?)',
+      ['002_second.sql']
+    );
+    expect(mockConn.end).toHaveBeenCalledTimes(1);
+
+    // Verify connection is still closed when a migration throws
+    mockConn.end.mockClear();
+    vi.spyOn(fs, 'readdir').mockResolvedValue(['003_broken.sql']);
+    vi.spyOn(fs, 'readFile').mockResolvedValue('BROKEN SQL;');
+
+    await expect(
+      migrate({
+        migrationsDir: '/fake/migrations',
+        config: { host: '127.0.0.1', port: 3306, user: 'u', password: 'p', database: 'civictrace', multipleStatements: true }
+      })
+    ).rejects.toThrow('migration syntax error');
+    expect(mockConn.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures MySQLStore session-store and its underlying pool with TLS when DB_SSL=true and omits it when false or unset', async () => {
+    const mysql = require('mysql2/promise');
+    const appInstance = require('../src/app.js');
+
+    const baseEnv = {
+      DB_HOST: 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com',
+      DB_PORT: '4000',
+      DB_USER: 'user.root',
+      DB_PASSWORD: 'secret',
+      DB_NAME: 'civictrace'
+    };
+
+    const sslStoreConfig = appInstance.buildSessionStoreConfig({ ...baseEnv, DB_SSL: ' TRUE ' });
+    expect(sslStoreConfig.ssl).toEqual({ minVersion: 'TLSv1.2' });
+    expect(sslStoreConfig.createDatabaseTable).toBe(true);
+    expect(sslStoreConfig.clearExpired).toBe(true);
+
+    const falseStoreConfig = appInstance.buildSessionStoreConfig({ ...baseEnv, DB_SSL: 'false' });
+    const unsetStoreConfig = appInstance.buildSessionStoreConfig(baseEnv);
+    expect(falseStoreConfig.ssl).toBeUndefined();
+    expect(unsetStoreConfig.ssl).toBeUndefined();
+
+    const fakePool = {
+      query: vi.fn(async () => [[]]),
+      end: vi.fn(async () => {})
+    };
+    const createPoolSpy = vi.spyOn(mysql, 'createPool').mockReturnValue(fakePool);
+
+    const tlsStore = appInstance.createSessionStore({ ...baseEnv, DB_SSL: 'true' });
+    expect(createPoolSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        host: baseEnv.DB_HOST,
+        port: 4000,
+        database: 'civictrace',
+        ssl: { minVersion: 'TLSv1.2' }
+      })
+    );
+    await tlsStore.close();
+
+    const localStore = appInstance.createSessionStore({ ...baseEnv, DB_SSL: 'false' });
+    const lastCallArg = createPoolSpy.mock.calls.at(-1)[0];
+    expect(lastCallArg.ssl).toBeUndefined();
+    await localStore.close();
+  });
 });

@@ -3,9 +3,11 @@ const { randomUUID } = require('crypto');
 const express = require('express');
 const session = require('express-session');
 const MySQLStore = require('express-mysql-session')(session);
+const mysql = require('mysql2/promise');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const apiRoutes = require('./routes');
+const { getBaseMysqlConfig } = require('./config/mysql');
 const originGuard = require('./middleware/origin');
 const { notFound, errorHandler } = require('./middleware/error');
 const storage = require('./modules/media/storage');
@@ -28,17 +30,23 @@ if (!process.env.SESSION_SECRET) {
   throw new Error('SESSION_SECRET is required');
 }
 
-const sessionStore = new MySQLStore({
-  host: process.env.DB_HOST || '127.0.0.1',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
-  createDatabaseTable: true,
-  clearExpired: true,
-  checkExpirationInterval: 15 * 60 * 1000,
-  expiration: 24 * 60 * 60 * 1000
-});
+function buildSessionStoreConfig(env = process.env) {
+  return {
+    ...getBaseMysqlConfig(env),
+    createDatabaseTable: true,
+    clearExpired: true,
+    checkExpirationInterval: 15 * 60 * 1000,
+    expiration: 24 * 60 * 60 * 1000
+  };
+}
+
+function createSessionStore(env = process.env) {
+  const storeOptions = buildSessionStoreConfig(env);
+  const sessionPool = mysql.createPool(getBaseMysqlConfig(env));
+  return new MySQLStore(storeOptions, sessionPool);
+}
+
+const sessionStore = createSessionStore();
 
 app.use(session({
   name: 'civictrace.sid',
@@ -58,5 +66,8 @@ app.use('/api/media', express.static(storage.uploadDir, { fallthrough: false }))
 app.use('/api', apiRoutes);
 app.use(notFound);
 app.use(errorHandler);
+
+app.buildSessionStoreConfig = buildSessionStoreConfig;
+app.createSessionStore = createSessionStore;
 
 module.exports = app;
