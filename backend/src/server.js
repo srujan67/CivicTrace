@@ -1,6 +1,7 @@
 require('./config/env');
 const app = require('./app');
 const pool = require('./config/database');
+const { getCloudinaryEnvironmentStatus } = require('./modules/media/storage');
 
 const port = Number(process.env.PORT || 4000);
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -126,6 +127,11 @@ function createServerLifecycle({
   async function start() {
     processInstance.on('SIGTERM', onSigterm);
     processInstance.on('SIGINT', onSigint);
+    logger.log(JSON.stringify({
+      level: 'info',
+      event: 'cloudinary_environment_status',
+      ...getCloudinaryEnvironmentStatus()
+    }));
 
     try {
       await Promise.all([

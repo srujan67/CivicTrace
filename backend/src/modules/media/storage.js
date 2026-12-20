@@ -10,6 +10,74 @@ function logReconciliationWarning(event) {
   }));
 }
 
+function getCloudinaryEnvironmentStatus(env = process.env) {
+  return {
+    cloudName: env.CLOUDINARY_CLOUD_NAME || null,
+    CLOUDINARY_CLOUD_NAME: Boolean(env.CLOUDINARY_CLOUD_NAME),
+    CLOUDINARY_API_KEY: Boolean(env.CLOUDINARY_API_KEY),
+    CLOUDINARY_API_SECRET: Boolean(env.CLOUDINARY_API_SECRET)
+  };
+}
+
+function sanitizeCloudinaryMessage(message) {
+  if (typeof message !== 'string') return undefined;
+  let sanitized = message
+    .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/\b(api[_ -]?key|api[_ -]?secret|signature|token|password)\s*[=:]\s*[^,\s;]+/gi, '$1=[redacted]');
+  for (const secret of [process.env.CLOUDINARY_API_KEY, process.env.CLOUDINARY_API_SECRET]) {
+    if (secret) sanitized = sanitized.split(secret).join('[redacted]');
+  }
+  return sanitized.slice(0, 500);
+}
+
+function getUploadFailureDetails(value) {
+  const providerError = value?.error && typeof value.error === 'object'
+    ? value.error
+    : value;
+  const httpStatus = Number.isInteger(providerError?.http_code)
+    ? providerError.http_code
+    : Number.isInteger(providerError?.statusCode)
+      ? providerError.statusCode
+      : undefined;
+  const providerCode = typeof providerError?.code === 'string' &&
+    /^[A-Za-z0-9_]{1,64}$/.test(providerError.code)
+    ? providerError.code
+    : undefined;
+  const providerErrorName = typeof providerError?.name === 'string' &&
+    /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(providerError.name)
+    ? providerError.name
+    : undefined;
+
+  let category = 'provider_error';
+  if (httpStatus === 401) category = 'authentication_rejected';
+  else if (httpStatus === 403) category = 'authorization_rejected';
+  else if (httpStatus === 400) category = 'request_rejected';
+  else if (httpStatus === 420 || httpStatus === 429) category = 'rate_limited';
+  else if (httpStatus >= 500) category = 'provider_server_error';
+  else if (providerCode && /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_)/.test(providerCode)) {
+    category = 'transport_error';
+  } else if (providerErrorName === 'UnexpectedResponse') {
+    category = 'unexpected_response';
+  } else if (!value?.error && value?.secure_url && value?.public_id) {
+    category = 'success_result_in_error_position';
+  }
+
+  return {
+    cloudinaryErrorMessage: sanitizeCloudinaryMessage(providerError?.message),
+    cloudinaryHttpCode: httpStatus,
+    cloudinaryErrorCode: providerCode,
+    cloudinaryErrorName: providerErrorName,
+    cloudinaryFailureCategory: category
+  };
+}
+
+function createUploadError(message, details = {}, cause) {
+  const err = new Error(message, { cause });
+  err.code = 'CLOUDINARY_UPLOAD_FAILED';
+  Object.assign(err, details);
+  return err;
+}
+
 function getCloudinaryConfig() {
   const config = {
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -33,9 +101,14 @@ async function save(buffer, filename) {
       { folder: 'civictrace', public_id: publicId, resource_type: 'image' },
       (error, uploaded) => {
         if (error) {
-          const err = new Error('Cloudinary image upload failed');
-          err.code = 'CLOUDINARY_UPLOAD_FAILED';
-          reject(err);
+          const cause = error?.error && typeof error.error === 'object'
+            ? error.error
+            : error;
+          reject(createUploadError(
+            'Cloudinary image upload failed',
+            getUploadFailureDetails(error),
+            cause
+          ));
           return;
         }
         resolve(uploaded);
@@ -54,9 +127,9 @@ async function save(buffer, filename) {
     } else {
       logReconciliationWarning('cloudinary_incomplete_upload_requires_reconciliation');
     }
-    const err = new Error('Cloudinary returned an incomplete upload result');
-    err.code = 'CLOUDINARY_UPLOAD_FAILED';
-    throw err;
+    throw createUploadError('Cloudinary returned an incomplete upload result', {
+      cloudinaryFailureCategory: 'incomplete_response'
+    });
   }
   return { url: result.secure_url, publicId: result.public_id };
 }
@@ -98,4 +171,10 @@ async function removeMany(assets) {
   }
 }
 
-module.exports = { save, remove, removeMany, uploadDir };
+module.exports = {
+  save,
+  remove,
+  removeMany,
+  uploadDir,
+  getCloudinaryEnvironmentStatus
+};

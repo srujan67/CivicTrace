@@ -18,13 +18,37 @@ function errorHandler(err, req, res, next) {
       event: 'http_request_failed',
       requestId: req.requestId,
       method: req.method,
-      route: req.route?.path,
+      route: req.path,
       status,
       code: safeCode(code),
       errorName: safeCode(err.name),
-      databaseCode: safeCode(err.code),
+      databaseCode: Number.isInteger(err.errno) || typeof err.sqlState === 'string'
+        ? safeCode(err.code)
+        : undefined,
       databaseErrno: Number.isInteger(err.errno) ? err.errno : undefined,
-      databaseState: safeCode(err.sqlState)
+      databaseState: safeCode(err.sqlState),
+      cloudinaryErrorMessage: typeof err.cloudinaryErrorMessage === 'string'
+        ? err.cloudinaryErrorMessage
+        : undefined,
+      cloudinaryHttpCode: Number.isInteger(err.cloudinaryHttpCode)
+        ? err.cloudinaryHttpCode
+        : undefined,
+      cloudinaryErrorCode: safeCode(err.cloudinaryErrorCode),
+      cloudinaryErrorName: safeCode(err.cloudinaryErrorName),
+      cloudinaryFailureCategory: [
+        'authentication_rejected',
+        'authorization_rejected',
+        'request_rejected',
+        'rate_limited',
+        'provider_server_error',
+        'transport_error',
+        'unexpected_response',
+        'success_result_in_error_position',
+        'provider_error',
+        'incomplete_response'
+      ].includes(err.cloudinaryFailureCategory)
+        ? err.cloudinaryFailureCategory
+        : undefined
     }));
   }
   res.status(status).json({

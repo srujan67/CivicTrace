@@ -153,7 +153,13 @@ describe('CivicTrace focused backend tests', () => {
   it('logs server errors with a request ID but never logs the error message', async () => {
     const { errorHandler } = await import('../src/middleware/error.js');
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const req = { requestId: 'test-request-id', method: 'POST', route: { path: '/register' } };
+    const req = {
+      requestId: 'test-request-id',
+      method: 'POST',
+      originalUrl: '/api/auth/register?next=%2Fprofile',
+      path: '/api/auth/register',
+      route: { path: '/register' }
+    };
     const res = {
       headersSent: false,
       status: vi.fn().mockReturnThis(),
@@ -162,6 +168,8 @@ describe('CivicTrace focused backend tests', () => {
     errorHandler(Object.assign(new Error('do not log password=secret-value'), { code: 'ER_ACCESS_DENIED_ERROR' }), req, res, vi.fn());
     const logged = log.mock.calls[0][0];
     expect(logged).toContain('test-request-id');
+    expect(logged).toContain('/api/auth/register');
+    expect(logged).not.toContain('next=%2Fprofile');
     expect(logged).toContain('ER_ACCESS_DENIED_ERROR');
     expect(logged).not.toContain('secret-value');
     expect(res.status).toHaveBeenCalledWith(500);
@@ -213,6 +221,108 @@ describe('CivicTrace focused backend tests', () => {
     );
     expect(stream.end).toHaveBeenCalledWith(Buffer.from('processed image'));
     expect(result).toEqual({ url: uploaded.secure_url, publicId: uploaded.public_id });
+  });
+
+  it('logs only sanitized Cloudinary failure diagnostics', async () => {
+    vi.stubEnv('CLOUDINARY_CLOUD_NAME', 'test-cloud');
+    vi.stubEnv('CLOUDINARY_API_KEY', 'test-key');
+    vi.stubEnv('CLOUDINARY_API_SECRET', 'test-secret');
+
+    const providerError = {
+      name: 'Error',
+      http_code: 401,
+      message: 'Invalid signature api_secret=do-not-log https://example.test/signed'
+    };
+    vi.spyOn(cloudinary.uploader, 'upload_stream').mockImplementation((options, callback) => {
+      queueMicrotask(() => callback({ error: providerError }));
+      return { end: vi.fn() };
+    });
+
+    const storage = require('../src/modules/media/storage.js');
+    const failure = await storage.save(Buffer.from('image'), 'image.webp').catch(error => error);
+    expect(failure).toMatchObject({
+      code: 'CLOUDINARY_UPLOAD_FAILED',
+      cause: providerError,
+      cloudinaryHttpCode: 401,
+      cloudinaryErrorName: 'Error',
+      cloudinaryFailureCategory: 'authentication_rejected'
+    });
+
+    const { errorHandler } = require('../src/middleware/error.js');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const req = {
+      requestId: 'cloudinary-request',
+      method: 'POST',
+      originalUrl: '/api/reports?domain=civic',
+      path: '/api/reports',
+      route: { path: '/' }
+    };
+    const res = {
+      headersSent: false,
+      status: vi.fn().mockReturnThis(),
+      json: vi.fn()
+    };
+    errorHandler(failure, req, res, vi.fn());
+
+    const logged = JSON.parse(log.mock.calls[0][0]);
+    expect(logged).toMatchObject({
+      event: 'http_request_failed',
+      route: '/api/reports',
+      cloudinaryHttpCode: 401,
+      cloudinaryErrorMessage: 'Invalid signature api_secret=[redacted] [redacted-url]',
+      cloudinaryErrorName: 'Error',
+      cloudinaryFailureCategory: 'authentication_rejected'
+    });
+    expect(logged.databaseCode).toBeUndefined();
+    expect(logged.code).toBe('CLOUDINARY_UPLOAD_FAILED');
+    expect(JSON.stringify(logged)).not.toContain('do-not-log');
+    expect(JSON.stringify(logged)).not.toContain('signed');
+    expect(JSON.stringify(logged)).not.toContain('domain=civic');
+  });
+
+  it('logs Cloudinary environment presence and cloud name at startup without credentials', async () => {
+    vi.stubEnv('CLOUDINARY_CLOUD_NAME', 'test-cloud-name');
+    vi.stubEnv('CLOUDINARY_API_KEY', 'test-api-key');
+    vi.stubEnv('CLOUDINARY_API_SECRET', 'test-api-secret');
+
+    const { EventEmitter } = require('events');
+    const { createServerLifecycle } = require('../src/server.js');
+    const processInstance = new EventEmitter();
+    processInstance.exit = vi.fn();
+    const server = { close: vi.fn(callback => callback()) };
+    const logger = { log: vi.fn(), error: vi.fn() };
+    const appInstance = {
+      sessionStoreReady: vi.fn(async () => {}),
+      listen: vi.fn(() => server),
+      closeSessionStore: vi.fn(async () => {})
+    };
+    const databasePool = {
+      query: vi.fn(async () => [[]]),
+      end: vi.fn(async () => {})
+    };
+    const lifecycle = createServerLifecycle({
+      appInstance,
+      databasePool,
+      processInstance,
+      logger
+    });
+
+    await lifecycle.start();
+    const startupLog = logger.log.mock.calls
+      .map(([message]) => message)
+      .find(message => message.includes('cloudinary_environment_status'));
+
+    expect(JSON.parse(startupLog)).toMatchObject({
+      event: 'cloudinary_environment_status',
+      cloudName: 'test-cloud-name',
+      CLOUDINARY_CLOUD_NAME: true,
+      CLOUDINARY_API_KEY: true,
+      CLOUDINARY_API_SECRET: true
+    });
+    expect(startupLog).not.toContain('test-api-key');
+    expect(startupLog).not.toContain('test-api-secret');
+
+    await lifecycle.shutdown('test');
   });
 
   it('does not persist a report when Cloudinary upload fails', async () => {
@@ -344,7 +454,8 @@ describe('CivicTrace focused backend tests', () => {
     const storage = require('../src/modules/media/storage.js');
 
     await expect(storage.save(Buffer.from('image'), 'orphan.webp')).rejects.toMatchObject({
-      code: 'CLOUDINARY_UPLOAD_FAILED'
+      code: 'CLOUDINARY_UPLOAD_FAILED',
+      cloudinaryFailureCategory: 'incomplete_response'
     });
     expect(destroy).toHaveBeenCalledWith('civictrace/orphan', {
       resource_type: 'image',
