@@ -2,6 +2,19 @@ const pool = require('../../config/database');
 const civicConfig = require('../../config/civic');
 const { findAndLinkNearbyReports } = require('./recurrenceService');
 
+function addSearchCondition(where, params, search) {
+  const query = typeof search === 'string' ? search.trim() : '';
+  if (!query) return;
+
+  const like = `%${query}%`;
+  where.push(`(
+    r.title LIKE ? OR r.description LIKE ? OR r.category LIKE ?
+    OR CAST(r.id AS CHAR) LIKE ? OR CAST(r.latitude AS CHAR) LIKE ?
+    OR CAST(r.longitude AS CHAR) LIKE ?
+  )`);
+  params.push(like, like, like, like, like, like);
+}
+
 function getConfiguredThreshold() {
   const minConfirmations = Math.max(
     1,
@@ -101,11 +114,12 @@ async function createReport({ userId, domain = 'civic', category, title, descrip
   }
 }
 
-async function listReports({ page = 1, limit = 20, category, domain = 'civic', sort = 'newest', status }) {
+async function listReports({ page = 1, limit = 20, category, domain = 'civic', sort = 'newest', status, search }) {
   const where = ['r.is_hidden = 0', 'r.withdrawn_at IS NULL', 'r.domain = ?', 'r.archived_at IS NULL'];
   const params = [domain];
   if (category) { where.push('r.category = ?'); params.push(category); }
   if (status) { where.push('r.status = ?'); params.push(status); }
+  addSearchCondition(where, params, search);
   const offset = (Number(page) - 1) * Number(limit);
   const order = sort === 'oldest' ? 'r.created_at ASC' : 'r.created_at DESC';
   const [[count]] = await pool.query(
@@ -328,7 +342,7 @@ async function getReport(id, currentUserId = null) {
   };
 }
 
-async function mapReports({ category }) {
+async function mapReports({ category, search }) {
   let sql = `SELECT r.id, r.category, r.title, r.latitude, r.longitude, r.status, r.confirmed_fixed_at,
                     r.is_demo, r.created_at, r.updated_at,
                     (SELECT COUNT(*) FROM report_observations ro WHERE ro.report_id=r.id) AS observation_count,
@@ -337,6 +351,9 @@ async function mapReports({ category }) {
              FROM reports r WHERE r.is_hidden=0 AND r.withdrawn_at IS NULL AND r.archived_at IS NULL AND r.domain='civic'`;
   const params = [];
   if (category) { sql += ' AND r.category=?'; params.push(category); }
+  const where = [];
+  addSearchCondition(where, params, search);
+  if (where.length) sql += ` AND ${where.join(' AND ')}`;
   sql += ' ORDER BY r.created_at DESC';
   const [rows] = await pool.execute(sql, params);
   return rows.map(row => ({

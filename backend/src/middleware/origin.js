@@ -1,10 +1,18 @@
 function getAllowedOrigins(env = process.env) {
-  return new Set(
+  const allowedOrigins = new Set(
     (env.FRONTEND_ORIGIN || 'http://localhost:5173')
       .split(',')
       .map(origin => origin.trim())
       .filter(Boolean)
   );
+
+  if (env.NODE_ENV !== 'production') {
+    for (const port of [5173, 5174, 5175]) {
+      allowedOrigins.add(`http://localhost:${port}`);
+    }
+  }
+
+  return allowedOrigins;
 }
 
 function originGuard(req, res, next) {

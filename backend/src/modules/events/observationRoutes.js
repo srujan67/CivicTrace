@@ -16,7 +16,7 @@ const observationLimit = rateLimit({
 });
 
 const observationSchema = z.object({
-  action: z.enum(['seen_too', 'still_there', 'appears_fixed', 'photo_update']),
+  action: z.enum(['seen_too', 'still_there', 'appears_fixed', 'photo_update', 'clear']),
   note: z.string().trim().max(500).optional()
 });
 
@@ -40,6 +40,12 @@ router.post('/', requireAuth, observationLimit, upload.array('photos', 5), async
 
     if (parsed.data.action === 'photo_update' && !req.files?.length) {
       const err = new Error('At least one photograph is required for a photo update');
+      err.status = 400;
+      err.code = 'VALIDATION_ERROR';
+      throw err;
+    }
+    if (parsed.data.action === 'clear' && req.files?.length) {
+      const err = new Error('Photographs are not supported when clearing an observation');
       err.status = 400;
       err.code = 'VALIDATION_ERROR';
       throw err;

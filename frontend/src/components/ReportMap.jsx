@@ -75,7 +75,6 @@ function ViewportObserver({ onBoundsChange, onZoomChange }) {
 }
 
 function MapBehaviorController({
-  picker,
   center,
   zoom,
   focusPoint,
@@ -84,8 +83,8 @@ function MapBehaviorController({
   containerRef,
 }) {
   const map = useMap();
-  const hasFittedRef = useRef(false);
-  const prevPickerCenterRef = useRef(null);
+  const lastAutoFitKeyRef = useRef('');
+  const prevCenterRef = useRef(null);
 
   useEffect(() => {
     const el = containerRef?.current;
@@ -98,14 +97,14 @@ function MapBehaviorController({
   }, [containerRef, map]);
 
   useEffect(() => {
-    if (!picker || !center) return;
+    if (!center) return;
     const key = `${center[0]},${center[1]}`;
-    if (prevPickerCenterRef.current === key) return;
-    prevPickerCenterRef.current = key;
+    if (prevCenterRef.current === key) return;
+    prevCenterRef.current = key;
     if (center[0] !== DEFAULT_CENTER[0] || center[1] !== DEFAULT_CENTER[1]) {
       map.flyTo(center, Math.max(map.getZoom(), zoom || 15), { duration: 0.45 });
     }
-  }, [picker, center, zoom, map]);
+  }, [center, zoom, map]);
 
   useEffect(() => {
     if (!focusPoint || !Number.isFinite(focusPoint.lat) || !Number.isFinite(focusPoint.lng)) {
@@ -117,13 +116,16 @@ function MapBehaviorController({
   }, [focusPoint, map]);
 
   useEffect(() => {
-    if (hasFittedRef.current || !autoFitReports?.length) return;
+    if (!autoFitReports?.length) return;
+    const key = autoFitReports.map(report => report.id).join(',');
+    if (lastAutoFitKeyRef.current === key) return;
+
     const coords = autoFitReports
       .map(r => [Number(r.latitude), Number(r.longitude)])
       .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng));
 
     if (!coords.length) return;
-    hasFittedRef.current = true;
+    lastAutoFitKeyRef.current = key;
     const bounds = L.latLngBounds(coords);
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [44, 44], maxZoom: 14 });
@@ -433,7 +435,6 @@ export default function ReportMap({
           onZoomChange={setCurrentZoom}
         />
         <MapBehaviorController
-          picker={picker}
           center={center}
           zoom={zoom}
           focusPoint={focusPoint}

@@ -68,12 +68,30 @@ async function recordObservation({ reportId, userId, action, note = '' }, files 
       );
       const previousType = existingRows[0]?.observation_type || null;
 
-      await connection.execute(
-        `INSERT INTO report_observations (report_id, user_id, observation_type)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE observation_type = VALUES(observation_type), updated_at = CURRENT_TIMESTAMP`,
-        [reportId, userId, action]
-      );
+      let observationChanged = false;
+      if (action === 'clear') {
+        if (files.length) {
+          const err = new Error('Photographs are not supported when clearing an observation');
+          err.status = 400;
+          err.code = 'VALIDATION_ERROR';
+          throw err;
+        }
+        if (previousType) {
+          await connection.execute(
+            'DELETE FROM report_observations WHERE report_id = ? AND user_id = ?',
+            [reportId, userId]
+          );
+          observationChanged = true;
+        }
+      } else {
+        await connection.execute(
+          `INSERT INTO report_observations (report_id, user_id, observation_type)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE observation_type = VALUES(observation_type), updated_at = CURRENT_TIMESTAMP`,
+          [reportId, userId, action]
+        );
+        observationChanged = previousType !== action;
+      }
 
       const [countsRows] = await connection.execute(
         `SELECT observation_type, COUNT(*) AS count
@@ -96,24 +114,16 @@ async function recordObservation({ reportId, userId, action, note = '' }, files 
         positivePercent >= minPercent &&
         counts.appears_fixed > counts.still_there;
 
-      let nextStatus = previousReportStatus;
-      let nextConfirmedFixedAt = reports[0].confirmed_fixed_at;
-
-      if (thresholdSatisfied) {
-        nextStatus = 'community_confirmed_fixed';
-        if (!nextConfirmedFixedAt) {
-          nextConfirmedFixedAt = new Date();
-        }
-      } else {
-        nextConfirmedFixedAt = null;
-        if (action === 'still_there') {
-          nextStatus = 'still_broken';
-        } else if (action === 'appears_fixed') {
-          nextStatus = 'repair_claimed';
-        } else if (previousReportStatus === 'community_confirmed_fixed') {
-          nextStatus = counts.appears_fixed > 0 ? 'repair_claimed' : 'still_broken';
-        }
-      }
+      const nextStatus = thresholdSatisfied
+        ? 'community_confirmed_fixed'
+        : counts.still_there > 0
+          ? 'still_broken'
+          : counts.appears_fixed > 0
+            ? 'repair_claimed'
+            : 'reported';
+      const nextConfirmedFixedAt = thresholdSatisfied
+        ? reports[0].confirmed_fixed_at || new Date()
+        : null;
 
       await connection.execute(
         'UPDATE reports SET status = ?, confirmed_fixed_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
@@ -121,33 +131,35 @@ async function recordObservation({ reportId, userId, action, note = '' }, files 
       );
 
       const statusChanged = nextStatus !== previousReportStatus;
-      const stanceChanged = previousType !== action;
 
-      if (statusChanged || stanceChanged || cleanNote) {
+      if (statusChanged || observationChanged || cleanNote) {
         let eventType = 'note';
-        let eventNote = cleanNote;
+        let eventNote;
 
-        if (nextStatus === 'community_confirmed_fixed' && statusChanged) {
+        if (statusChanged && nextStatus === 'community_confirmed_fixed') {
           eventType = 'confirmed_fixed';
-          eventNote =
-            cleanNote ||
-            `Community threshold met (${counts.appears_fixed} of ${totalStances} citizens observed it appears fixed)`;
-        } else if (action === 'still_there') {
-          eventType = 'still_broken';
-          eventNote = cleanNote || 'Observed this issue is still present';
-        } else if (action === 'appears_fixed') {
+          eventNote = `Community threshold met (${counts.appears_fixed} of ${totalStances} citizens observed it appears fixed)`;
+        } else if (statusChanged && nextStatus === 'repair_claimed') {
           eventType = 'repair_claimed';
-          eventNote =
-            cleanNote ||
-            'Observed as appearing fixed — awaiting additional community recheck';
+          eventNote = `${counts.appears_fixed} active citizen observation(s) indicate it appears fixed; awaiting the confirmation threshold`;
+        } else if (statusChanged && nextStatus === 'still_broken') {
+          eventType = 'still_broken';
+          eventNote = `${counts.still_there} active citizen observation(s) indicate the issue is still present`;
+        } else if (statusChanged) {
+          eventNote = 'Active observations no longer support a repair or still-broken status; the issue is open for recheck';
         } else {
-          eventType = 'note';
-          eventNote = cleanNote || 'Observed this issue at the location';
+          eventNote = cleanNote || (
+            action === 'clear'
+              ? 'Removed the active community observation'
+              : action === 'seen_too'
+                ? 'Observed this issue at the location'
+                : `Community observation changed to ${action}`
+          );
         }
 
         await connection.execute(
           'INSERT INTO report_events (report_id, actor_id, event_type, note) VALUES (?, ?, ?, ?)',
-          [reportId, userId, eventType, eventNote]
+          [reportId, userId, eventType, cleanNote && statusChanged ? `${eventNote}: ${cleanNote}` : eventNote]
         );
       }
     }

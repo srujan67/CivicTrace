@@ -62,6 +62,110 @@ describe('CivicTrace focused backend tests', () => {
     vi.unstubAllEnvs();
   });
 
+  function mockObservationLifecycle({ status = 'reported', confirmedFixedAt = null, observations = [] } = {}) {
+    vi.stubEnv('RESOLUTION_MIN_CONFIRMATIONS', '2');
+    vi.stubEnv('RESOLUTION_MIN_PERCENT', '60');
+    const state = {
+      status,
+      confirmedFixedAt,
+      votes: new Map(observations),
+      events: []
+    };
+    const getCounts = () => {
+      const counts = new Map();
+      for (const type of state.votes.values()) {
+        counts.set(type, (counts.get(type) || 0) + 1);
+      }
+      return [...counts].map(([observation_type, count]) => ({ observation_type, count }));
+    };
+    const connection = {
+      beginTransaction: vi.fn(),
+      commit: vi.fn(),
+      rollback: vi.fn(),
+      release: vi.fn(),
+      execute: vi.fn(async (sql, params = []) => {
+        if (sql.includes('SELECT id, status, confirmed_fixed_at FROM reports')) {
+          return [[{ id: 1, status: state.status, confirmed_fixed_at: state.confirmedFixedAt }]];
+        }
+        if (sql.includes('SELECT id, observation_type FROM report_observations')) {
+          const type = state.votes.get(Number(params[1]));
+          return [type ? [{ id: Number(params[1]), observation_type: type }] : []];
+        }
+        if (sql.includes('INSERT INTO report_observations')) {
+          state.votes.set(Number(params[1]), params[2]);
+          return [{ insertId: 1 }];
+        }
+        if (sql.includes('DELETE FROM report_observations')) {
+          state.votes.delete(Number(params[1]));
+          return [{ affectedRows: 1 }];
+        }
+        if (sql.includes('GROUP BY observation_type')) return [getCounts()];
+        if (sql.includes('UPDATE reports SET status = ?')) {
+          [state.status, state.confirmedFixedAt] = params;
+          return [{ affectedRows: 1 }];
+        }
+        if (sql.includes('INSERT INTO report_events')) {
+          state.events.push({
+            id: state.events.length + 1,
+            event_type: params[2],
+            note: params[3],
+            created_at: new Date(),
+            actor_name: `Citizen ${params[1]}`
+          });
+          return [{ insertId: state.events.length }];
+        }
+        return [{ affectedRows: 1 }];
+      })
+    };
+
+    vi.spyOn(pool, 'getConnection').mockResolvedValue(connection);
+    vi.spyOn(pool, 'execute').mockImplementation(async (sql, params = []) => {
+      if (sql.includes('FROM reports r JOIN users u')) {
+        return [[{
+          id: 1,
+          domain: 'civic',
+          user_id: 1,
+          category: 'Pothole',
+          title: 'Test issue',
+          description: 'A test issue description',
+          latitude: 12.95,
+          longitude: 77.59,
+          status: state.status,
+          confirmed_fixed_at: state.confirmedFixedAt,
+          archived_at: null,
+          is_demo: 0,
+          created_at: new Date(),
+          updated_at: new Date(),
+          reporter_name: 'Reporter'
+        }]];
+      }
+      if (sql.includes('FROM report_media WHERE report_id')) return [[]];
+      if (sql.includes('FROM report_events re')) return [state.events];
+      if (sql.includes('FROM report_observations') && sql.includes('GROUP BY observation_type')) {
+        return [getCounts()];
+      }
+      if (sql.includes('FROM report_observations') && sql.includes('user_id = ?')) {
+        const userId = Number(params[1]);
+        const type = state.votes.get(userId);
+        return [type ? [{
+          observation_type: type,
+          created_at: new Date(),
+          updated_at: new Date()
+        }] : []];
+      }
+      if (sql.includes('FROM report_links rl')) return [[]];
+      throw new Error(`Unexpected report query: ${sql}`);
+    });
+
+    const { recordObservation } = require('../src/modules/events/observationService.js');
+    return {
+      state,
+      connection,
+      record: (userId, action, note) =>
+        recordObservation({ reportId: 1, userId, action, note })
+    };
+  }
+
   it('rejects unauthenticated report submission', async () => {
     const res = await request(app)
       .post('/api/reports')
@@ -109,8 +213,8 @@ describe('CivicTrace focused backend tests', () => {
   });
 
   it('allows credentialed CORS only from configured frontend origins', async () => {
-    const originalOrigin = process.env.FRONTEND_ORIGIN;
-    process.env.FRONTEND_ORIGIN = 'https://civic-trace-3ct5.vercel.app';
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('FRONTEND_ORIGIN', 'https://civic-trace-3ct5.vercel.app');
 
     const allowed = await request(app)
       .options('/api/auth/register')
@@ -131,8 +235,62 @@ describe('CivicTrace focused backend tests', () => {
     expect(denied.status).toBe(200);
     expect(denied.headers['access-control-allow-origin']).toBeUndefined();
     expect(denied.headers['access-control-allow-credentials']).toBeUndefined();
+  });
 
-    process.env.FRONTEND_ORIGIN = originalOrigin;
+  it('trims comma-separated configured origins and matches exact origins', async () => {
+    const { getAllowedOrigins } = await import('../src/middleware/origin.js');
+    const allowed = getAllowedOrigins({
+      NODE_ENV: 'production',
+      FRONTEND_ORIGIN: ' https://civic-trace.example , https://admin.example '
+    });
+
+    expect(allowed.has('https://civic-trace.example')).toBe(true);
+    expect(allowed.has('https://admin.example')).toBe(true);
+    expect(allowed.has('https://civic-trace.example/')).toBe(false);
+    expect(allowed.has('http://localhost:5174')).toBe(false);
+  });
+
+  it.each([5173, 5174, 5175])('allows development CORS from localhost:%i', async port => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('FRONTEND_ORIGIN', 'https://civic-trace-3ct5.vercel.app');
+    const origin = `http://localhost:${port}`;
+
+    const res = await request(app)
+      .options('/api/auth/register')
+      .set('Origin', origin)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type');
+
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe(origin);
+    expect(res.headers['access-control-allow-credentials']).toBe('true');
+
+    const mutation = await request(app)
+      .post('/api/auth/register')
+      .set('Origin', origin)
+      .send({ name: 'A', email: 'not-an-email', password: 'short' });
+
+    expect(mutation.status).toBe(400);
+    expect(mutation.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('rejects an unauthorized origin in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('FRONTEND_ORIGIN', 'https://civic-trace-3ct5.vercel.app');
+
+    const preflight = await request(app)
+      .options('/api/auth/register')
+      .set('Origin', 'http://localhost:5175')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type');
+    const mutation = await request(app)
+      .post('/api/auth/register')
+      .set('Origin', 'http://localhost:5175')
+      .send({ name: 'Test User', email: 'test@example.com', password: 'password123' });
+
+    expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+    expect(mutation.status).toBe(403);
+    expect(mutation.body.error.code).toBe('INVALID_ORIGIN');
   });
 
   it('requires an Origin header for state-changing requests', async () => {
@@ -758,6 +916,121 @@ describe('CivicTrace focused backend tests', () => {
     expect(report.my_observation.type).toBe('appears_fixed');
   });
 
+  it('keeps a first fixed vote awaiting confirmation and records the transition once', async () => {
+    const { record, state } = mockObservationLifecycle();
+
+    const report = await record(2, 'appears_fixed');
+
+    expect(report.status).toBe('repair_claimed');
+    expect(report.confirmed_fixed_at).toBeNull();
+    expect(state.events).toHaveLength(1);
+    expect(state.events[0]).toMatchObject({ event_type: 'repair_claimed' });
+
+    await record(2, 'appears_fixed');
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('confirms fixed only at threshold and preserves the confirmation timestamp without duplicate events', async () => {
+    const { record, state } = mockObservationLifecycle({
+      status: 'repair_claimed',
+      observations: [[2, 'appears_fixed']]
+    });
+
+    const report = await record(3, 'appears_fixed');
+    const confirmedAt = report.confirmed_fixed_at;
+
+    expect(report.status).toBe('community_confirmed_fixed');
+    expect(confirmedAt).toBeInstanceOf(Date);
+    expect(state.events).toHaveLength(1);
+    expect(state.events[0]).toMatchObject({ event_type: 'confirmed_fixed' });
+
+    const repeatedReport = await record(3, 'appears_fixed');
+    expect(repeatedReport.confirmed_fixed_at).toEqual(confirmedAt);
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('recalculates status when a fixed voter changes to still_there', async () => {
+    const { record, state } = mockObservationLifecycle({
+      status: 'community_confirmed_fixed',
+      confirmedFixedAt: new Date('2026-01-01T00:00:00Z'),
+      observations: [[2, 'appears_fixed'], [3, 'appears_fixed']]
+    });
+
+    const report = await record(2, 'still_there');
+
+    expect(report.status).toBe('still_broken');
+    expect(report.confirmed_fixed_at).toBeNull();
+    expect(report.observations).toMatchObject({
+      appears_fixed: 1,
+      still_there: 1
+    });
+    expect(state.events).toHaveLength(1);
+    expect(state.events[0]).toMatchObject({ event_type: 'still_broken' });
+  });
+
+  it('reopens a report when its only fixed voter clears their observation', async () => {
+    const { record, state } = mockObservationLifecycle({
+      status: 'repair_claimed',
+      observations: [[2, 'appears_fixed']]
+    });
+
+    const report = await record(2, 'clear');
+
+    expect(report.status).toBe('reported');
+    expect(report.confirmed_fixed_at).toBeNull();
+    expect(report.observations.total).toBe(0);
+    expect(report.my_observation).toBeNull();
+    expect(state.events).toHaveLength(1);
+    expect(state.events[0]).toMatchObject({ event_type: 'note' });
+
+    await record(2, 'clear');
+    expect(state.events).toHaveLength(1);
+  });
+
+  it('removes confirmed status and its timestamp when fixed votes fall below threshold', async () => {
+    const { record, state } = mockObservationLifecycle({
+      status: 'community_confirmed_fixed',
+      confirmedFixedAt: new Date('2026-01-01T00:00:00Z'),
+      observations: [[2, 'appears_fixed'], [3, 'appears_fixed']]
+    });
+
+    const report = await record(2, 'seen_too');
+
+    expect(report.status).toBe('repair_claimed');
+    expect(report.confirmed_fixed_at).toBeNull();
+    expect(report.observations).toMatchObject({
+      appears_fixed: 1,
+      seen_too: 1
+    });
+    expect(state.events).toHaveLength(1);
+    expect(state.events[0]).toMatchObject({ event_type: 'repair_claimed' });
+  });
+
+  it('recalculates repeated observation changes and records only actual status transitions', async () => {
+    const { record, state } = mockObservationLifecycle({
+      observations: [[3, 'still_there']]
+    });
+
+    const stillBroken = await record(2, 'appears_fixed');
+    expect(stillBroken.status).toBe('still_broken');
+    expect(state.events.map(event => event.event_type)).toEqual(['still_broken']);
+
+    const claimed = await record(3, 'seen_too');
+    expect(claimed.status).toBe('repair_claimed');
+    expect(state.events.map(event => event.event_type)).toEqual(['still_broken', 'repair_claimed']);
+
+    const reopened = await record(2, 'clear');
+    expect(reopened.status).toBe('reported');
+    expect(state.events.map(event => event.event_type)).toEqual([
+      'still_broken',
+      'repair_claimed',
+      'note'
+    ]);
+
+    await record(2, 'clear');
+    expect(state.events).toHaveLength(3);
+  });
+
   it('stores Cloudinary URLs and public IDs when creating a report', async () => {
     const mediaInsert = vi.fn();
     const mockConn = {
@@ -962,6 +1235,35 @@ describe('CivicTrace focused backend tests', () => {
       expect.stringContaining('ON DUPLICATE KEY UPDATE'),
       [1, 2, 'seen_too']
     );
+  });
+
+  it('searches report lists and map markers by text, ID, and coordinates', async () => {
+    const listQuery = vi.spyOn(pool, 'query')
+      .mockResolvedValueOnce([[{ total: 0 }]])
+      .mockResolvedValueOnce([[]]);
+    const mapQuery = vi.spyOn(pool, 'execute').mockResolvedValueOnce([[]]);
+
+    const listResponse = await request(app)
+      .get('/api/reports')
+      .query({ search: 'broken street', category: 'Water' });
+    const mapResponse = await request(app)
+      .get('/api/reports/map')
+      .query({ search: '12.9520', category: 'Water' });
+
+    expect(listResponse.status).toBe(200);
+    expect(listQuery.mock.calls[0][0]).toContain('r.description LIKE ?');
+    expect(listQuery.mock.calls[0][0]).toContain('CAST(r.id AS CHAR) LIKE ?');
+    expect(listQuery.mock.calls[0][0]).toContain('CAST(r.latitude AS CHAR) LIKE ?');
+    expect(listQuery.mock.calls[0][0]).toContain('CAST(r.longitude AS CHAR) LIKE ?');
+    expect(listQuery.mock.calls[0][1]).toContain('%broken street%');
+    expect(listResponse.body.data.reports).toEqual([]);
+
+    expect(mapResponse.status).toBe(200);
+    expect(mapQuery.mock.calls[0][0]).toContain('r.description LIKE ?');
+    expect(mapQuery.mock.calls[0][0]).toContain('CAST(r.latitude AS CHAR) LIKE ?');
+    expect(mapQuery.mock.calls[0][1]).toContain('Water');
+    expect(mapQuery.mock.calls[0][1]).toContain('%12.9520%');
+    expect(mapResponse.body.data.reports).toEqual([]);
   });
 
   it('calculates accurate Haversine distance for 50m recurrence radius', async () => {

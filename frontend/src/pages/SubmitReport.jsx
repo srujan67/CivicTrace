@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LocateFixed, Upload, Check, X } from 'lucide-react';
+import { LocateFixed, Upload, Check, X, Search } from 'lucide-react';
 import ReportMap from '../components/ReportMap';
 import { api } from '../services/api';
 import { REPORT_CATEGORIES, formatCoordinates } from '../utils/reports';
@@ -23,6 +23,10 @@ export default function SubmitReport() {
   const [fileError, setFileError] = useState('');
   const [error, setError] = useState('');
   const [locError, setLocError] = useState('');
+  const [locationQuery, setLocationQuery] = useState('');
+  const [locationResults, setLocationResults] = useState([]);
+  const [locationLabel, setLocationLabel] = useState('');
+  const [searchingLocation, setSearchingLocation] = useState(false);
   const [locating, setLocating] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -37,8 +41,73 @@ export default function SubmitReport() {
     };
   }, [previews]);
 
+  const searchLocation = async e => {
+    e.preventDefault();
+    const query = locationQuery.trim();
+    if (!query) {
+      setLocError('Enter an area, street, landmark, or address to search.');
+      setLocationResults([]);
+      return;
+    }
+
+    setSearchingLocation(true);
+    setLocError('');
+    setLocationResults([]);
+    try {
+      const params = new URLSearchParams({
+        q: query,
+        format: 'jsonv2',
+        limit: '5',
+        addressdetails: '1',
+      });
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?${params.toString()}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (!response.ok) {
+        throw new Error('Location search is temporarily unavailable. Try again or pin the map manually.');
+      }
+
+      const results = await response.json();
+      const validResults = Array.isArray(results)
+        ? results.filter(result => {
+            const lat = Number(result.lat);
+            const lng = Number(result.lon);
+            return Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+              Number.isFinite(lng) && lng >= -180 && lng <= 180 &&
+              typeof result.display_name === 'string';
+          })
+        : [];
+      setLocationResults(validResults);
+      if (!validResults.length) {
+        setLocError('No matching locations found. Try a nearby landmark or pin the map manually.');
+      }
+    } catch (err) {
+      setLocError(err.message || 'Unable to search locations. Try again or pin the map manually.');
+    } finally {
+      setSearchingLocation(false);
+    }
+  };
+
+  const selectLocation = result => {
+    const latitude = Number(result.lat);
+    const longitude = Number(result.lon);
+    if (
+      !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+      !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+    ) {
+      setLocError('That result has invalid coordinates. Choose another location.');
+      return;
+    }
+    setForm(prev => ({ ...prev, latitude, longitude }));
+    setLocationLabel(result.display_name);
+    setLocationResults([]);
+    setLocError('');
+  };
+
   const geolocate = () => {
     setLocError('');
+    setLocationLabel('');
     if (!navigator.geolocation) {
       setLocError('Geolocation is unavailable. Tap the map to select a point.');
       return;
@@ -173,40 +242,96 @@ export default function SubmitReport() {
               controlsClassName="right-3 top-3"
               onPick={(lat, lng) => {
                 setLocError('');
+                setLocationLabel('');
                 setForm(prev => ({ ...prev, latitude: lat, longitude: lng }));
               }}
             />
           </div>
 
-          <div className="flex flex-col gap-3 border-t border-white/[0.06] p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+          <div className="space-y-4 border-t border-white/[0.06] p-4">
+            <form onSubmit={searchLocation} className="space-y-2">
+              <label htmlFor="location-search" className="block text-xs font-medium text-slate-300">
+                Search by area, street, landmark, or address
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="location-search"
+                  type="search"
+                  value={locationQuery}
+                  onChange={e => setLocationQuery(e.target.value)}
+                  placeholder="e.g. Cubbon Park, Bengaluru"
+                  className="h-11 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0d1117] px-3 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-[#e79f43]"
+                />
+                <button
+                  type="submit"
+                  disabled={searchingLocation}
+                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-[#0d1117] px-3.5 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-60"
+                >
+                  <Search size={15} />
+                  {searchingLocation ? 'Searching…' : 'Search'}
+                </button>
+              </div>
+            </form>
+
+            {locationResults.length > 0 && (
+              <ul className="max-h-52 space-y-1 overflow-y-auto rounded-xl border border-white/[0.08] bg-[#0d1117] p-1" aria-label="Location search results">
+                {locationResults.map(result => (
+                  <li key={result.place_id}>
+                    <button
+                      type="button"
+                      onClick={() => selectLocation(result)}
+                      className="w-full rounded-lg px-3 py-2 text-left text-xs text-slate-300 transition hover:bg-white/[0.07] hover:text-white"
+                    >
+                      {result.display_name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <p className="text-[11px] text-slate-500">
+              Search results provided by{' '}
+              <a
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noreferrer"
+                className="underline hover:text-slate-300"
+              >
+                OpenStreetMap contributors
+              </a>
+              .
+            </p>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                <button
+                  type="button"
+                  onClick={geolocate}
+                  disabled={locating}
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#0d1117] px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-60 sm:min-h-0"
+                >
+                  <LocateFixed
+                    size={16}
+                    className={locating ? 'animate-pulse text-[#e79f43]' : 'text-[#e79f43]'}
+                  />
+                  {locating ? 'Locating…' : 'Use my location'}
+                </button>
+                <span className="min-w-0 break-words text-xs text-slate-400 sm:text-sm">
+                  {pickedLocation
+                    ? `${locationLabel ? `${locationLabel} · ` : 'Pinned: '}${formatCoordinates(form.latitude, form.longitude, 6)}`
+                    : 'Tap anywhere on the map to pin the location'}
+                </span>
+              </div>
+
               <button
                 type="button"
-                onClick={geolocate}
-                disabled={locating}
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#0d1117] px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-60 sm:min-h-0"
+                disabled={form.latitude === null || form.longitude === null}
+                onClick={() => setStep(2)}
+                className="min-h-11 w-full rounded-xl bg-[#e79f43] px-5 py-2.5 text-sm font-semibold text-[#0d1117] transition hover:bg-[#f0ae59] disabled:opacity-40 sm:min-h-0 sm:w-auto"
               >
-                <LocateFixed
-                  size={16}
-                  className={locating ? 'animate-pulse text-[#e79f43]' : 'text-[#e79f43]'}
-                />
-                {locating ? 'Locating…' : 'Use my location'}
+                Continue
               </button>
-              <span className="text-xs text-slate-400 sm:text-sm">
-                {pickedLocation
-                  ? `Pinned: ${formatCoordinates(form.latitude, form.longitude, 6)}`
-                  : 'Tap anywhere on the map to pin the location'}
-              </span>
             </div>
-
-            <button
-              type="button"
-              disabled={form.latitude === null}
-              onClick={() => setStep(2)}
-              className="min-h-11 w-full rounded-xl bg-[#e79f43] px-5 py-2.5 text-sm font-semibold text-[#0d1117] transition hover:bg-[#f0ae59] disabled:opacity-40 sm:min-h-0 sm:w-auto"
-            >
-              Continue
-            </button>
           </div>
 
           {locError && <p className="px-4 pb-4 text-sm text-red-300">{locError}</p>}

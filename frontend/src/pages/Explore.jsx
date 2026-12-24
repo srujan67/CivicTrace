@@ -48,6 +48,7 @@ export default function Explore() {
   const [error, setError] = useState('');
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [category, setCategory] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [onlyVisibleArea, setOnlyVisibleArea] = useState(true);
@@ -66,13 +67,24 @@ export default function Explore() {
   const resizeRef = useRef({ dragging: false, startX: 0, startWidth: DEFAULT_PANEL_WIDTH });
 
   useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     let cancelled = false;
 
     async function loadExploreData() {
+      setLoading(true);
+      setError('');
       try {
+        const filters = {
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
+          ...(category !== 'All' ? { category } : {}),
+        };
         const [mapData, firstPage] = await Promise.all([
-          api.mapReports({}),
-          api.reports({ limit: 50, page: 1 }),
+          api.mapReports(filters),
+          api.reports({ limit: 50, page: 1, ...filters }),
         ]);
 
         let listRows = firstPage.reports || [];
@@ -82,7 +94,7 @@ export default function Explore() {
           const extraPages = Math.min(Math.ceil(total / 50), 4);
           const pagePromises = [];
           for (let page = 2; page <= extraPages; page += 1) {
-            pagePromises.push(api.reports({ limit: 50, page }));
+            pagePromises.push(api.reports({ limit: 50, page, ...filters }));
           }
           const extraResults = await Promise.all(pagePromises);
           for (const res of extraResults) {
@@ -109,7 +121,7 @@ export default function Explore() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [debouncedSearch, category]);
 
   const handleBoundsChange = useCallback(nextBounds => {
     setBounds(nextBounds);
@@ -135,8 +147,6 @@ export default function Explore() {
   };
 
   const filteredReports = useMemo(() => {
-    const query = search.trim().toLowerCase();
-
     return reports.filter(report => {
       if (category !== 'All' && report.category !== category) {
         return false;
@@ -146,14 +156,9 @@ export default function Explore() {
         return false;
       }
 
-      if (query) {
-        const haystack = `${report.title || ''} ${report.description || ''} ${report.category || ''} #${report.id}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-
       return true;
     });
-  }, [reports, category, statusFilter, search]);
+  }, [reports, category, statusFilter]);
 
   const visibleReports = useMemo(() => {
     if (!onlyVisibleArea || !bounds) return filteredReports;
@@ -388,7 +393,8 @@ export default function Explore() {
                   type="search"
                   value={search}
                   onChange={e => setSearch(e.target.value)}
-                  placeholder="Search issues or areas…"
+                  placeholder="Search title, description, ID, or coordinates…"
+                  aria-label="Search civic issues by title, description, ID, or coordinates"
                   className="h-9 w-full rounded-xl border border-white/[0.08] bg-[#161c26] pl-9 pr-8 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition focus:border-[#e79f43]/70"
                 />
                 {search && (
@@ -496,7 +502,8 @@ export default function Explore() {
                 type="search"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="Search civic issues…"
+                placeholder="Search title, description, ID, or coordinates…"
+                aria-label="Search civic issues by title, description, ID, or coordinates"
                 className="h-11 w-full rounded-xl border border-white/10 bg-[#0f141c]/95 pl-9 pr-8 text-sm text-slate-100 placeholder:text-slate-400 shadow-lg backdrop-blur-md outline-none focus:border-[#e79f43]/70"
               />
               {search && (

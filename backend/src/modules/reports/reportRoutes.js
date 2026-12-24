@@ -68,7 +68,8 @@ router.get('/', async (req, res, next) => {
       category: req.query.category,
       domain: req.query.domain || 'civic',
       sort: req.query.sort,
-      status: req.query.status
+      status: req.query.status,
+      search: req.query.search
     });
     res.json({ success: true, data });
   } catch (e) { next(e); }
@@ -90,7 +91,10 @@ router.get('/solved', async (req, res, next) => {
 
 router.get('/map', async (req, res, next) => {
   try {
-    const rows = await reports.mapReports({ category: req.query.category });
+    const rows = await reports.mapReports({
+      category: req.query.category,
+      search: req.query.search
+    });
     res.json({ success: true, data: { reports: rows } });
   } catch (e) { next(e); }
 });
