@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -76,8 +76,10 @@ export default function ReportDetails() {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [submittingAction, setSubmittingAction] = useState('');
+  const retractingObservationRef = useRef(false);
   const [obsError, setObsError] = useState('');
   const [obsNotice, setObsNotice] = useState('');
 
@@ -144,6 +146,34 @@ export default function ReportDetails() {
     } catch (err) {
       setObsError(err.message || 'Unable to record your observation.');
     } finally {
+      setSubmittingAction('');
+    }
+  };
+
+  const handleRetractObservation = async () => {
+    if (
+      !user ||
+      !['seen_too', 'appears_fixed', 'still_there'].includes(myObservation?.type) ||
+      retractingObservationRef.current
+    ) {
+      return;
+    }
+    if (!window.confirm('Retract your active observation? This removes it from the current community counts.')) {
+      return;
+    }
+
+    retractingObservationRef.current = true;
+    setSubmittingAction('clear');
+    setObsError('');
+    setObsNotice('');
+    try {
+      const { report: updated } = await api.submitObservation(id, { action: 'clear' });
+      setReport(updated);
+      setObsNotice('Your observation was retracted and removed from the current community counts.');
+    } catch (err) {
+      setObsError(err.message || 'Unable to retract your observation.');
+    } finally {
+      retractingObservationRef.current = false;
       setSubmittingAction('');
     }
   };
@@ -556,6 +586,22 @@ export default function ReportDetails() {
               })}
             </div>
 
+            {['seen_too', 'appears_fixed', 'still_there'].includes(myObservation?.type) && (
+              <div className="flex flex-col gap-2 rounded-xl border border-red-500/20 bg-red-500/[0.04] p-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-slate-400">
+                  Retracting removes your active observation from the current community counts. Its history remains available on this report.
+                </p>
+                <button
+                  type="button"
+                  disabled={Boolean(submittingAction)}
+                  onClick={handleRetractObservation}
+                  className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-300 transition hover:bg-red-500/20 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submittingAction === 'clear' ? 'Retracting…' : 'Retract my observation'}
+                </button>
+              </div>
+            )}
+
             <div className="rounded-xl border border-white/[0.08] bg-[#0f141c]">
               <button
                 type="button"
@@ -779,82 +825,93 @@ export default function ReportDetails() {
       </section>
 
       {/* 5. Issue history */}
-      <section
-        aria-label="Issue history"
-        className="rounded-2xl border border-white/[0.08] bg-[#161c26] p-5"
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-100">Issue history</h2>
-          <span className="text-xs text-slate-400">
-            {events.length} {events.length === 1 ? 'event' : 'events'}
-          </span>
-        </div>
+      <section aria-label="Issue history">
+        <button
+          type="button"
+          aria-expanded={historyOpen}
+          aria-controls="report-issue-history"
+          onClick={() => setHistoryOpen(open => !open)}
+          className="inline-flex min-h-10 items-center rounded-xl border border-white/10 bg-[#161c26] px-3.5 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e79f43]"
+        >
+          {historyOpen ? 'Hide' : 'View'} Issue History ({events.length})
+        </button>
 
-        <div className="space-y-4">
-          {events.map((event, idx) => {
-            const eventMeta = getStatusMeta(event.event_type);
-            const eventMedia = event.media || [];
-            return (
-              <div key={event.id} className="relative flex gap-3">
-                {idx < events.length - 1 && (
-                  <span className="absolute left-[5px] top-4 h-[calc(100%+6px)] w-px bg-white/10" />
-                )}
-                <span
-                  className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ring-4 ring-[#161c26] ${
-                    event.event_type === 'note' ? 'bg-slate-400' : eventMeta.dotClass
-                  }`}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="text-sm font-medium text-slate-200">
-                      {formatEventLabel(event.event_type)}
-                    </p>
-                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                      <Clock size={11} />
-                      {new Date(event.created_at).toLocaleString()}
-                    </span>
-                  </div>
+        {historyOpen && (
+          <div
+            id="report-issue-history"
+            className="mt-3 rounded-2xl border border-white/[0.08] bg-[#161c26] p-4 sm:p-5"
+          >
+            {events.length > 0 ? (
+              <div className="space-y-4">
+                {events.map((event, idx) => {
+                  const eventMeta = getStatusMeta(event.event_type);
+                  const eventMedia = event.media || [];
+                  return (
+                    <div key={event.id} className="relative flex gap-3">
+                      {idx < events.length - 1 && (
+                        <span className="absolute left-[5px] top-4 h-[calc(100%+6px)] w-px bg-white/10" />
+                      )}
+                      <span
+                        className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ring-4 ring-[#161c26] ${
+                          event.event_type === 'note' ? 'bg-slate-400' : eventMeta.dotClass
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p className="text-sm font-medium text-slate-200">
+                            {formatEventLabel(event.event_type)}
+                          </p>
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                            <Clock size={11} />
+                            {new Date(event.created_at).toLocaleString()}
+                          </span>
+                        </div>
 
-                  {event.note && event.note !== 'Report submitted' && (
-                    <p className="mt-1 text-xs text-slate-400">{event.note}</p>
-                  )}
+                        {event.note && event.note !== 'Report submitted' && (
+                          <p className="mt-1 text-xs text-slate-400">{event.note}</p>
+                        )}
 
-                  {event.actor_name && (
-                    <p className="mt-1 text-[11px] text-slate-500">By {event.actor_name}</p>
-                  )}
+                        {event.actor_name && (
+                          <p className="mt-1 text-[11px] text-slate-500">By {event.actor_name}</p>
+                        )}
 
-                  {event.event_type !== 'reported' && eventMedia.length > 0 && (
-                    <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
-                      {eventMedia.map((m, mIdx) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() =>
-                            openLightbox(
-                              eventMedia.map(item => ({
-                                ...item,
-                                caption: event.note || formatEventLabel(event.event_type),
-                              })),
-                              mIdx
-                            )
-                          }
-                          className="overflow-hidden rounded-lg ring-1 ring-white/10 transition hover:ring-[#e79f43]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e79f43]"
-                        >
-                          <SafeImage
-                            src={m.image_url}
-                            alt="Community update photograph"
-                            className="h-20 w-full object-cover"
-                            fallbackClassName="h-20 w-full"
-                          />
-                        </button>
-                      ))}
+                        {event.event_type !== 'reported' && eventMedia.length > 0 && (
+                          <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                            {eventMedia.map((m, mIdx) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() =>
+                                  openLightbox(
+                                    eventMedia.map(item => ({
+                                      ...item,
+                                      caption: event.note || formatEventLabel(event.event_type),
+                                    })),
+                                    mIdx
+                                  )
+                                }
+                                className="overflow-hidden rounded-lg ring-1 ring-white/10 transition hover:ring-[#e79f43]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e79f43]"
+                              >
+                                <SafeImage
+                                  src={m.image_url}
+                                  alt="Community update photograph"
+                                  className="h-20 w-full object-cover"
+                                  fallbackClassName="h-20 w-full"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
+            ) : (
+              <p className="text-sm text-slate-400">No issue history is available yet.</p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 6. Additional report information & lifecycle controls */}

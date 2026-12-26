@@ -62,14 +62,19 @@ describe('CivicTrace focused backend tests', () => {
     vi.unstubAllEnvs();
   });
 
-  function mockObservationLifecycle({ status = 'reported', confirmedFixedAt = null, observations = [] } = {}) {
+  function mockObservationLifecycle({
+    status = 'reported',
+    confirmedFixedAt = null,
+    observations = [],
+    events = []
+  } = {}) {
     vi.stubEnv('RESOLUTION_MIN_CONFIRMATIONS', '2');
     vi.stubEnv('RESOLUTION_MIN_PERCENT', '60');
     const state = {
       status,
       confirmedFixedAt,
       votes: new Map(observations),
-      events: []
+      events: [...events]
     };
     const getCounts = () => {
       const counts = new Map();
@@ -985,6 +990,59 @@ describe('CivicTrace focused backend tests', () => {
 
     await record(2, 'clear');
     expect(state.events).toHaveLength(1);
+  });
+
+  it.each([
+    ['I see this issue too', 'seen_too', 'reported'],
+    ['still there', 'still_there', 'still_broken'],
+    ['appears fixed', 'appears_fixed', 'repair_claimed']
+  ])('allows a citizen to clear their %s observation without affecting others or history', async (
+    _label,
+    observationType,
+    initialStatus
+  ) => {
+    const historicalEvent = {
+      id: 1,
+      event_type: 'reported',
+      note: 'Original report',
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      actor_name: 'Reporter'
+    };
+    const { record, state, connection } = mockObservationLifecycle({
+      status: initialStatus,
+      observations: [[2, observationType], [3, 'seen_too']],
+      events: [historicalEvent]
+    });
+
+    const clearedReport = await record(2, 'clear');
+
+    expect(connection.execute).toHaveBeenCalledWith(
+      'DELETE FROM report_observations WHERE report_id = ? AND user_id = ?',
+      [1, 2]
+    );
+    expect(state.votes.has(2)).toBe(false);
+    expect(state.votes.get(3)).toBe('seen_too');
+    expect(clearedReport.observations).toMatchObject({
+      seen_too: 1,
+      still_there: 0,
+      appears_fixed: 0,
+      total: 1
+    });
+    expect(clearedReport.status).toBe('reported');
+    expect(clearedReport.my_observation).toBeNull();
+    expect(clearedReport.events[0]).toMatchObject(historicalEvent);
+
+    const resubmittedReport = await record(2, 'appears_fixed');
+
+    expect(resubmittedReport.my_observation.type).toBe('appears_fixed');
+    expect(resubmittedReport.observations).toMatchObject({
+      seen_too: 1,
+      appears_fixed: 1,
+      total: 2
+    });
+    expect(resubmittedReport.status).toBe('repair_claimed');
+    expect(resubmittedReport.events[0]).toMatchObject(historicalEvent);
+    expect(state.events.length).toBeGreaterThan(1);
   });
 
   it('removes confirmed status and its timestamp when fixed votes fall below threshold', async () => {
